@@ -452,8 +452,8 @@ enable=c-extension-no-member
 [METHOD_ARGS]
 
 # List of qualified names (i.e., library.method) which require a timeout
-# parameter e.g. 'requests.api.get,requests.api.post'
-timeout-methods=requests.api.delete,requests.api.get,requests.api.head,requests.api.options,requests.api.patch,requests.api.post,requests.api.put,requests.api.request
+# parameter e.g. 'httpx2.api.get,httpx2.api.post'
+timeout-methods=httpx2.api.delete,httpx2.api.get,httpx2.api.head,httpx2.api.options,httpx2.api.patch,httpx2.api.post,httpx2.api.put,httpx2.api.request
 
 
 [MISCELLANEOUS]

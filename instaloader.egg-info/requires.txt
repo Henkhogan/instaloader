@@ -1,0 +1,4 @@
+httpx2
+
+[browser_cookie3]
+browser_cookie3>=0.19.1

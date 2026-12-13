@@ -10,7 +10,7 @@ license=('MIT')
 groups=()
 depends=(
   python
-  python-requests
+  python-httpx2
 )
 makedepends=(
   python-build

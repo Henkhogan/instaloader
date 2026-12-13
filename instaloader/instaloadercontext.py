@@ -1,9 +1,9 @@
+import httpx2
 import json
 import os
 import pickle
 import random
 import re
-import shutil
 import sys
 import textwrap
 import time
@@ -15,19 +15,18 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 
-import requests
-import requests.utils
 
 from .exceptions import *
 
 def session_factory():
-    """Return requests.Session object."""
-    return requests.Session()
+    """Return HTTP client object."""
+    return httpx2.Client()
 
-def copy_session(session: requests.Session, request_timeout: Optional[float] = None, session_factory: Callable[[], requests.Session] = session_factory) -> requests.Session:
-    """Duplicates a requests.Session."""
+def copy_session(session: httpx2.Client, request_timeout: Optional[float] = None,
+                 session_factory: Callable[[], httpx2.Client] = session_factory) -> httpx2.Client:
+    """Duplicates an HTTP client."""
     new = session_factory()
-    new.cookies = requests.utils.cookiejar_from_dict(requests.utils.dict_from_cookiejar(session.cookies))
+    new.cookies = httpx2.Cookies(session.cookies.jar)
     new.headers = session.headers.copy()  # type: ignore
     # Override default timeout behavior.
     # Need to silence mypy bug for this. See: https://github.com/python/mypy/issues/2427
@@ -46,6 +45,30 @@ def _embedded_query_data(obj: Any) -> Iterator[Dict[str, Any]]:
     elif isinstance(obj, list):
         for value in obj:
             yield from _embedded_query_data(value)
+
+
+def _cookie_value(cookies: httpx2.Cookies, name: str) -> Optional[str]:
+    """Return cookie value by name without triggering CookieConflict."""
+    preferred = None
+    fallback = None
+    for cookie in cookies.jar:
+        if cookie.name != name or not cookie.value:
+            continue
+        if cookie.domain in ("www.instagram.com", ".instagram.com", "i.instagram.com"):
+            preferred = cookie.value
+            if cookie.domain == "www.instagram.com":
+                break
+        elif fallback is None:
+            fallback = cookie.value
+    return preferred or fallback
+
+
+def _cookies_to_dict(cookies: httpx2.Cookies) -> Dict[str, str]:
+    """Convert cookies to a simple name->value mapping without CookieConflict."""
+    data: Dict[str, str] = {}
+    for cookie in cookies.jar:
+        data[cookie.name] = cookie.value
+    return data
 
 
 def default_user_agent() -> str:
@@ -153,7 +176,7 @@ class InstaloaderContext:
 
         Derived from the ``ds_user_id`` cookie of the current session, so it is set for every
         logged-in session, and ``None`` if not logged in."""
-        return self._session.cookies.get_dict().get('ds_user_id') or None
+        return _cookie_value(self._session.cookies, 'ds_user_id') or None
 
     @user_id.setter
     def user_id(self, user_id: Optional[str]) -> None:
@@ -234,12 +257,12 @@ class InstaloaderContext:
             del header['X-Requested-With']
         return header
 
-    def session_factory(self) -> requests.Session:
-        """Return requests.Session object. Override this method to provide a custom session object."""
+    def session_factory(self) -> httpx2.Client:
+        """Return HTTP client object. Override this method to provide a custom session object."""
         return session_factory()
 
-    def get_anonymous_session(self) -> requests.Session:
-        """Returns our default anonymous requests.Session object."""
+    def get_anonymous_session(self) -> httpx2.Client:
+        """Returns our default anonymous HTTP client object."""
         session = self.session_factory()
         session.cookies.update({'sessionid': '', 'mid': '', 'ig_pr': '1',
                                 'ig_vw': '1920', 'csrftoken': '',
@@ -252,7 +275,7 @@ class InstaloaderContext:
 
     def save_session(self):
         """Not meant to be used directly, use :meth:`Instaloader.save_session`."""
-        return requests.utils.dict_from_cookiejar(self._session.cookies)
+        return _cookies_to_dict(self._session.cookies)
 
     def update_cookies(self, cookie):
         """.. versionadded:: 4.11"""
@@ -261,9 +284,10 @@ class InstaloaderContext:
     def load_session(self, username, sessiondata):
         """Not meant to be used directly, use :meth:`Instaloader.load_session`."""
         session = self.session_factory()
-        session.cookies = requests.utils.cookiejar_from_dict(sessiondata)
+        session.cookies.clear()
+        session.cookies.update(sessiondata)
         session.headers.update(self._default_http_header())
-        session.headers.update({'X-CSRFToken': session.cookies.get_dict()['csrftoken']})
+        session.headers.update({'X-CSRFToken': _cookie_value(session.cookies, 'csrftoken') or ''})
         # Override default timeout behavior.
         # Need to silence mypy bug for this. See: https://github.com/python/mypy/issues/2427
         session.request = partial(session.request, timeout=self.request_timeout)  # type: ignore
@@ -337,7 +361,7 @@ class InstaloaderContext:
         # Not using self.get_json() here, because we need to access the cookie
         session.get('https://www.instagram.com/')
         # Add session's csrftoken cookie to session headers
-        csrf_token = session.cookies.get_dict()['csrftoken']
+        csrf_token = _cookie_value(session.cookies, 'csrftoken') or ''
         session.headers.update({'X-CSRFToken': csrf_token})
 
         self.do_sleep()
@@ -345,13 +369,13 @@ class InstaloaderContext:
         # See: https://github.com/pgrimaud/instagram-user-feed/commit/96ad4cf54d1ad331b337f325c73e664999a6d066
         enc_password = '#PWD_INSTAGRAM_BROWSER:0:{}:{}'.format(int(datetime.now().timestamp()), passwd)
         login = session.post('https://www.instagram.com/api/v1/web/accounts/login/ajax/',
-                             data={'enc_password': enc_password, 'username': user}, allow_redirects=True)
+                             data={'enc_password': enc_password, 'username': user}, follow_redirects=True)
         try:
             resp_json = login.json()
 
         except json.decoder.JSONDecodeError as err:
             raise LoginException(
-                "Login error: JSON decode fail, {} - {}.".format(login.status_code, login.reason)
+                "Login error: JSON decode fail, {} - {}.".format(login.status_code, login.reason_phrase)
             ) from err
         if resp_json.get('two_factor_required'):
             two_factor_session = copy_session(session, self.request_timeout, self.session_factory)
@@ -389,7 +413,7 @@ class InstaloaderContext:
                 # username is invalid.
                 raise LoginException('Login error: User {} does not exist.'.format(user))
         # '{"authenticated": true, "user": true, "userId": ..., "oneTapPrompt": false, "status": "ok"}'
-        session.headers.update({'X-CSRFToken': login.cookies['csrftoken']})
+        session.headers.update({'X-CSRFToken': _cookie_value(login.cookies, 'csrftoken') or ''})
         self._session = session
         self.username = user
 
@@ -407,14 +431,14 @@ class InstaloaderContext:
 
         login = session.post('https://www.instagram.com/accounts/login/ajax/two_factor/',
                              data={'username': user, 'verificationCode': two_factor_code, 'identifier': two_factor_id},
-                             allow_redirects=True)
+                             follow_redirects=True)
         resp_json = login.json()
         if resp_json['status'] != 'ok':
             if 'message' in resp_json:
                 raise BadCredentialsException("2FA error: {}".format(resp_json['message']))
             else:
                 raise BadCredentialsException("2FA error: \"{}\" status.".format(resp_json['status']))
-        session.headers.update({'X-CSRFToken': login.cookies['csrftoken']})
+        session.headers.update({'X-CSRFToken': _cookie_value(login.cookies, 'csrftoken') or ''})
         self._session = session
         self.username = user
         self.two_factor_auth_pending = None
@@ -425,7 +449,7 @@ class InstaloaderContext:
             time.sleep(min(random.expovariate(0.6), 15.0))
 
     @staticmethod
-    def _response_error(resp: requests.Response) -> str:
+    def _response_error(resp: httpx2.Response) -> str:
         extra_from_json: Optional[str] = None
         with suppress(json.decoder.JSONDecodeError):
             resp_json = resp.json()
@@ -436,7 +460,7 @@ class InstaloaderContext:
                     else f"\"{resp_json['status']}\" status"
                 )
         return (
-            f"{resp.status_code} {resp.reason}"
+            f"{resp.status_code} {resp.reason_phrase}"
             f"{f' - {extra_from_json}' if extra_from_json is not None else ''}"
             f" when accessing {resp.url}"
         )
@@ -453,7 +477,7 @@ class InstaloaderContext:
             return 'iphone'
         return 'other'
 
-    def _raise_if_fatal_status(self, resp: requests.Response, host: str, path: str) -> None:
+    def _raise_if_fatal_status(self, resp: httpx2.Response, host: str, path: str) -> None:
         if resp.status_code not in self.fatal_status_codes:
             return
         redirect = " redirect to {}".format(resp.headers['location']) if 'location' in resp.headers else ""
@@ -461,10 +485,10 @@ class InstaloaderContext:
         if resp.headers.get('Content-Type', '').startswith('application/json'):
             body = ': ' + resp.text[:500] + ('…' if len(resp.text) > 501 else '')
         raise AbortDownloadException("Query to https://{}/{} responded with \"{} {}\"{}{}".format(
-            host, path, resp.status_code, resp.reason, redirect, body
+            host, path, resp.status_code, resp.reason_phrase, redirect, body
         ))
 
-    def _raise_if_login_redirect(self, resp: requests.Response) -> None:
+    def _raise_if_login_redirect(self, resp: httpx2.Response) -> None:
         """Turn a redirect to the login page into a meaningful exception.
 
         Instagram answers requests it will not serve anonymously with a redirect to the login page
@@ -482,8 +506,8 @@ class InstaloaderContext:
         raise AbortDownloadException("Redirected to login page. You've been logged out, please wait " +
                                      "some time, recreate the session and try again")
 
-    def _follow_redirects(self, sess: requests.Session, resp: requests.Response,
-                          host: str, path: str, params: Dict[str, Any], use_post: bool) -> requests.Response:
+    def _follow_redirects(self, sess: httpx2.Client, resp: httpx2.Response,
+                          host: str, path: str, params: Dict[str, Any], use_post: bool) -> httpx2.Response:
         """Follow redirects that stay on *host*, and reject those to the login page."""
         # Redirects are followed with GET. For a POST request, `params` is the request body and must not be
         # turned into query arguments.
@@ -495,10 +519,10 @@ class InstaloaderContext:
             if not redirect_url.startswith('https://{}/'.format(host)):
                 break
             resp = sess.get(redirect_url if redirect_url.endswith('/') else redirect_url + '/',
-                            params=redirect_params, allow_redirects=False)
+                            params=redirect_params, follow_redirects=False)
         return resp
 
-    def _raise_for_status(self, resp: requests.Response) -> None:
+    def _raise_for_status(self, resp: httpx2.Response) -> None:
         """Translate an unsuccessful HTTP status code into the corresponding exception."""
         if resp.status_code == 400:
             with suppress(json.decoder.JSONDecodeError):
@@ -518,7 +542,7 @@ class InstaloaderContext:
         if resp.status_code != 200:
             raise ConnectionException(self._response_error(resp))
 
-    def _raise_for_download_status(self, resp: requests.Response) -> None:
+    def _raise_for_download_status(self, resp: httpx2.Response) -> None:
         """Translate an unsuccessful status code of an anonymous download request into an exception.
 
         This is deliberately a different policy from :meth:`_raise_for_status`, which applies to the
@@ -536,7 +560,7 @@ class InstaloaderContext:
         raise ConnectionException(self._response_error(resp))
 
     def get_json(self, path: str, params: Dict[str, Any], host: str = 'www.instagram.com',
-                 session: Optional[requests.Session] = None,
+                 session: Optional[httpx2.Client] = None,
                  response_headers: Optional[Dict[str, Any]] = None,
                  use_post: bool = False) -> Dict[str, Any]:
         """JSON request to Instagram.
@@ -577,9 +601,9 @@ class InstaloaderContext:
                 self._rate_controller.wait_before_query(rate_limit_key)
 
                 if use_post:
-                    resp = sess.post(url, data=params, allow_redirects=False)
+                    resp = sess.post(url, data=params, follow_redirects=False)
                 else:
-                    resp = sess.get(url, params=params, allow_redirects=False)
+                    resp = sess.get(url, params=params, follow_redirects=False)
 
                 self._raise_if_fatal_status(resp, host, path)
                 resp = self._follow_redirects(sess, resp, host, path, params, use_post)
@@ -593,7 +617,7 @@ class InstaloaderContext:
                 if 'status' in resp_json and resp_json['status'] != "ok":
                     raise ConnectionException(self._response_error(resp))
                 return resp_json
-            except (ConnectionException, json.decoder.JSONDecodeError, requests.exceptions.RequestException) as err:
+            except (ConnectionException, json.decoder.JSONDecodeError, httpx2.RequestError) as err:
                 error_string = "JSON Query to {}: {}".format(path, err)
                 if attempt == self.max_connection_attempts:
                     if isinstance(err, QueryReturnedNotFoundException):
@@ -611,7 +635,7 @@ class InstaloaderContext:
 
     @contextmanager
     def _graphql_session(self, referer: Optional[str], csrf: Optional[str] = None,
-                         lsd: Optional[str] = None) -> Iterator[requests.Session]:
+                         lsd: Optional[str] = None) -> Iterator[httpx2.Client]:
         """Short-lived session carrying the headers that the GraphQL endpoint expects.
 
         Pass the page's `lsd` token for the web app's ``api/graphql`` endpoint."""
@@ -634,7 +658,7 @@ class InstaloaderContext:
     def _csrf_token(self) -> str:
         """The csrftoken cookie value, requesting the start page once if we do not have one yet."""
         def token_from_cookies() -> Optional[str]:
-            return next((c.value for c in self._session.cookies if c.name == 'csrftoken' and c.value), None)
+            return _cookie_value(self._session.cookies, 'csrftoken') or None
         csrf = token_from_cookies()
         if csrf:
             return csrf
@@ -643,7 +667,7 @@ class InstaloaderContext:
 
     def _web_api_tokens(self) -> Dict[str, str]:
         """The tokens that the web app sends along with its api/graphql queries, from the start page."""
-        sessionid = self._session.cookies.get_dict().get("sessionid", "")
+        sessionid = _cookie_value(self._session.cookies, 'sessionid') or ""
         if sessionid not in self._web_api_tokens_cache:
             html = self._get_page(self._session, "")
             tokens = {}
@@ -784,7 +808,7 @@ class InstaloaderContext:
             # depend on request order. The token is deterministically derived
             # from the session cookies, so construct it if none is known yet.
             if 'authorization' not in tempsession.headers and self.user_id is not None:
-                sessionid = tempsession.cookies.get_dict().get('sessionid')
+                sessionid = _cookie_value(tempsession.cookies, 'sessionid')
                 if sessionid:
                     token = b64encode(json.dumps(
                         {'ds_user_id': self.user_id,
@@ -800,14 +824,14 @@ class InstaloaderContext:
                                      'family_device_id': 'ig_did'}
 
             # Map the cookie value to the matching HTTP request header
-            cookies = tempsession.cookies.get_dict().copy()
+            cookies = _cookies_to_dict(tempsession.cookies)
             for key, value in header_cookies_mapping.items():
                 if value in cookies:
                     if key not in tempsession.headers:
                         tempsession.headers[key] = cookies[value]
                     else:
                         # Remove the cookie value if it's already specified as a header
-                        tempsession.cookies.pop(value, None)
+                        tempsession.cookies.delete(value)
 
             # Edge case for ig-u-rur header due to special string encoding in cookie
             if 'rur' in cookies:
@@ -815,7 +839,7 @@ class InstaloaderContext:
                     tempsession.headers['ig-u-rur'] = cookies['rur'].strip('\"').encode('utf-8') \
                                                                     .decode('unicode_escape')
                 else:
-                    tempsession.cookies.pop('rur', None)
+                    tempsession.cookies.delete('rur')
 
             # Remove headers specific to Desktop version
             for header in ['Host', 'Origin', 'X-Instagram-AJAX', 'X-Requested-With', 'Referer']:
@@ -837,7 +861,7 @@ class InstaloaderContext:
 
             return response
 
-    def _get_page(self, session: requests.Session, path: str) -> str:
+    def _get_page(self, session: httpx2.Client, path: str) -> str:
         """Load a page of ``www.instagram.com`` and return its HTML."""
         self.do_sleep()
         self._rate_controller.wait_before_query('other')
@@ -846,8 +870,8 @@ class InstaloaderContext:
         headers = {'Accept': 'text/html', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate',
                    'Sec-Fetch-Site': 'none'}
         try:
-            resp = session.get(url, headers=headers, allow_redirects=False)
-        except requests.exceptions.RequestException as err:
+            resp = session.get(url, headers=headers, follow_redirects=False)
+        except httpx2.RequestError as err:
             raise ConnectionException("Page request to {}: {}".format(url, err)) from err
         self._raise_if_login_redirect(resp)
         if resp.status_code == 404:
@@ -875,19 +899,19 @@ class InstaloaderContext:
                 data.extend(_embedded_query_data(json.loads(script.group(1))))
         return data
 
-    def write_raw(self, resp: Union[bytes, requests.Response], filename: str) -> None:
+    def write_raw(self, resp: Union[bytes, httpx2.Response], filename: str) -> None:
         """Write raw response data into a file.
 
         .. versionadded:: 4.2.1"""
         self.log(filename, end=' ', flush=True)
         with open(filename + '.temp', 'wb') as file:
-            if isinstance(resp, requests.Response):
-                shutil.copyfileobj(resp.raw, file)
+            if isinstance(resp, httpx2.Response):
+                file.write(resp.content)
             else:
                 file.write(resp)
         os.replace(filename + '.temp', filename)
 
-    def get_raw(self, url: str) -> requests.Response:
+    def get_raw(self, url: str) -> httpx2.Response:
         """Downloads a file anonymously.
 
         This does not retry on its own; callers that need retrying are decorated with
@@ -903,9 +927,8 @@ class InstaloaderContext:
            Removed the `_attempt` parameter.
         """
         with self.get_anonymous_session() as anonymous_session:
-            resp = anonymous_session.get(url, stream=True)
+            resp = anonymous_session.get(url)
         self._raise_for_download_status(resp)
-        resp.raw.decode_content = True
         return resp
 
     def get_and_write_raw(self, url: str, filename: str) -> None:
@@ -916,7 +939,7 @@ class InstaloaderContext:
         :raises ConnectionException: When download repeatedly failed."""
         self.write_raw(self.get_raw(url), filename)
 
-    def head(self, url: str, allow_redirects: bool = False) -> requests.Response:
+    def head(self, url: str, allow_redirects: bool = False) -> httpx2.Response:
         """HEAD a URL anonymously.
 
         :raises QueryReturnedNotFoundException: When the server responds with a 404.
@@ -926,7 +949,7 @@ class InstaloaderContext:
         .. versionadded:: 4.7.6
         """
         with self.get_anonymous_session() as anonymous_session:
-            resp = anonymous_session.head(url, allow_redirects=allow_redirects)
+            resp = anonymous_session.head(url, follow_redirects=allow_redirects)
         self._raise_for_download_status(resp)
         return resp
 

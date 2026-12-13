@@ -9,7 +9,6 @@ mypy = "*"
 sphinx = "*"
 pyinstaller = "*"
 psutil = "*"
-types-requests = "*"
 sphinx-autodoc-typehints = "*"
 sphinxcontrib-jquery = "*"
 tomli = "*"           # Needed for Pylint for "python_version < '3.11'"
@@ -19,5 +18,5 @@ pefile = "*"          # Needed for pyinstaller on Windows
 pip-licenses = "*"
 
 [packages]
-requests = "*"
+httpx2 = "*"
 browser-cookie3 = "*"

@@ -1,4 +1,5 @@
 import getpass
+import httpx2
 import json
 import os
 import platform
@@ -15,8 +16,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, IO, Iterator, List, Optional, Set, Union, cast
 from urllib.parse import urlparse
 
-import requests
-import urllib3  # type: ignore
 
 from .exceptions import *
 from .instaloadercontext import InstaloaderContext, RateController
@@ -103,7 +102,7 @@ def _retry_on_connection_error(func: Callable) -> Callable:
                 if pending_error_string is not None:
                     instaloader.context.do_sleep()
                 return func(instaloader, *args, **kwargs)
-            except (urllib3.exceptions.HTTPError, requests.exceptions.RequestException, ConnectionException) as err:
+            except (httpx2.RequestError, ConnectionException) as err:
                 error_string = "{}({}): {}".format(func.__name__, ', '.join([repr(arg) for arg in args]), err)
                 if attempt == instaloader.context.max_connection_attempts:
                     raise ConnectionException(error_string) from None
@@ -596,7 +595,7 @@ class Instaloader:
 
     @_requires_login
     def save_session(self) -> dict:
-        """Saves internally stored :class:`requests.Session` object to :class:`dict`.
+        """Saves internally stored :class:`httpx2.Client` object to :class:`dict`.
 
         :raises LoginRequiredException: If called without being logged in.
 
@@ -605,7 +604,7 @@ class Instaloader:
         return self.context.save_session()
 
     def load_session(self, username: str, session_data: dict) -> None:
-        """Internally stores :class:`requests.Session` object from :class:`dict`.
+        """Internally stores :class:`httpx2.Client` object from :class:`dict`.
 
         .. versionadded:: 4.10
         """
@@ -613,7 +612,7 @@ class Instaloader:
 
     @_requires_login
     def save_session_to_file(self, filename: Optional[str] = None) -> None:
-        """Saves internally stored :class:`requests.Session` object.
+        """Saves internally stored :class:`httpx2.Client` object.
 
         :param filename: Filename, or None to use default filename.
         :raises LoginRequiredException: If called without being logged in.
@@ -631,7 +630,7 @@ class Instaloader:
             self.context.log("Saved session to %s." % filename)
 
     def load_session_from_file(self, username: str, filename: Optional[str] = None) -> None:
-        """Internally stores :class:`requests.Session` object loaded from file.
+        """Internally stores :class:`httpx2.Client` object loaded from file.
 
         If filename is None, the file with the default session path is loaded.
 
@@ -646,7 +645,7 @@ class Instaloader:
             self.context.log("Loaded session from %s." % filename)
 
     def test_login(self) -> Optional[str]:
-        """Returns the Instagram username to which given :class:`requests.Session` object belongs, or None."""
+        """Returns the Instagram username to which given :class:`httpx2.Client` object belongs, or None."""
         return self.context.test_login()
 
     def login(self, user: str, passwd: str) -> None:
