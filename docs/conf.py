@@ -54,7 +54,7 @@ extlinks = {
 
 intersphinx_mapping = {
     'python': ('https://docs.python.org/3', None),
-    'requests': ('https://requests.readthedocs.io/en/latest/', None),
+    'httpx2': ('https://pydantic.dev/docs/httpx2/', None),
 }
 
 # other options

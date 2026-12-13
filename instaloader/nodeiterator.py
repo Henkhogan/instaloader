@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from lzma import LZMAError
 from typing import Any, Callable, Dict, Iterable, Iterator, NamedTuple, Optional, Tuple, TypeVar
 
-from .exceptions import InvalidArgumentException
+from .exceptions import BadResponseException, InvalidArgumentException
 from .instaloadercontext import InstaloaderContext
 
 class FrozenNodeIterator(NamedTuple):
@@ -99,7 +99,7 @@ class NodeIterator(Iterator[T]):
         self._page_index = 0
         self._total_index = 0
         if first_data is not None:
-            self._data = first_data
+            self._data = self._validate_page(first_data)
             self._best_before = datetime.now() + NodeIterator._shelf_life
         else:
             self._data = self._query()
@@ -121,11 +121,11 @@ class NodeIterator(Iterator[T]):
             pagination_variables['before'] = None
             pagination_variables['first'] = NodeIterator._graphql_page_length
             pagination_variables['last'] = None
-        data = self._edge_extractor(
+        data = self._validate_page(self._edge_extractor(
             self._context.doc_id_graphql_query(
                 doc_id, {**self._query_variables, **pagination_variables}, self._query_referer, self._web_api
             )
-        )
+        ))
         self._best_before = datetime.now() + NodeIterator._shelf_life
         return data
 
@@ -133,12 +133,21 @@ class NodeIterator(Iterator[T]):
         pagination_variables: Dict[str, Any] = {'first': NodeIterator._graphql_page_length}
         if after is not None:
             pagination_variables['after'] = after
-        data = self._edge_extractor(
+        data = self._validate_page(self._edge_extractor(
             self._context.graphql_query(
                 query_hash, {**self._query_variables, **pagination_variables}, self._query_referer
             )
-        )
+        ))
         self._best_before = datetime.now() + NodeIterator._shelf_life
+        return data
+
+    @staticmethod
+    def _validate_page(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Validate a GraphQL connection and normalize zero-item connections."""
+        if "edges" not in data:
+            if data.get("count") == 0:
+                return {**data, "edges": [], "page_info": {"has_next_page": False}}
+            raise BadResponseException("GraphQL connection did not contain 'edges'.")
         return data
 
     def __iter__(self):

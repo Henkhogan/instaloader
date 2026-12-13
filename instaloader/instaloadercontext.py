@@ -242,7 +242,6 @@ class InstaloaderContext:
         header = {'Accept-Encoding': 'gzip, deflate',
                   'Accept-Language': 'en-US,en;q=0.8',
                   'Connection': 'keep-alive',
-                  'Content-Length': '0',
                   'Host': 'www.instagram.com',
                   'Origin': 'https://www.instagram.com',
                   'Referer': 'https://www.instagram.com/',
@@ -642,7 +641,6 @@ class InstaloaderContext:
         with copy_session(self._session, self.request_timeout, self.session_factory) as tmpsession:
             tmpsession.headers.update(self._default_http_header(empty_session_only=True))
             del tmpsession.headers['Connection']
-            del tmpsession.headers['Content-Length']
             tmpsession.headers['authority'] = 'www.instagram.com'
             tmpsession.headers['scheme'] = 'https'
             tmpsession.headers['accept'] = '*/*'
