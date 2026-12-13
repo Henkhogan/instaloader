@@ -615,7 +615,7 @@ class InstaloaderContext:
         """Short-lived session carrying the headers that the GraphQL endpoint expects.
 
         Pass the page's `lsd` token for the web app's ``api/graphql`` endpoint."""
-        with copy_session(self._session, self.request_timeout) as tmpsession:
+        with copy_session(self._session, self.request_timeout, self.session_factory) as tmpsession:
             tmpsession.headers.update(self._default_http_header(empty_session_only=True))
             del tmpsession.headers['Connection']
             del tmpsession.headers['Content-Length']
